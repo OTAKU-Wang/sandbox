@@ -491,20 +491,19 @@ def build_resource_limits_args(limits: SandboxResourceLimits) -> list[str]:
     """
     args = []
 
-    # Memory limit via cgroup (preferred) or ulimit
-    # ulimit -v (virtual memory) in KB
-    max_vm_kb = limits.max_memory_mb * 1024
-    args += ["prlimit", f"--as={max_vm_kb}:unlimited"]
+    # Memory limit via prlimit (--as expects BYTES, enforce hard == soft)
+    max_vm_bytes = limits.max_memory_mb * 1024 * 1024
+    args += ["prlimit", f"--as={max_vm_bytes}:{max_vm_bytes}"]
 
-    # PID limit via ulimit -u
-    args += [f"--nproc={limits.max_pids}:unlimited"]
+    # PID limit (enforce hard == soft)
+    args += [f"--nproc={limits.max_pids}:{limits.max_pids}"]
 
-    # File size limit (ulimit -f) in 512-byte blocks
-    max_file_blocks = limits.max_file_size_mb * 1024 * 1024 // 512
-    args += [f"--fsize={max_file_blocks}:unlimited"]
+    # File size limit (--fsize expects BYTES, enforce hard == soft)
+    max_file_bytes = limits.max_file_size_mb * 1024 * 1024
+    args += [f"--fsize={max_file_bytes}:{max_file_bytes}"]
 
-    # Open files limit
-    args += [f"--nofile={limits.max_open_files}:unlimited"]
+    # Open files limit (enforce hard == soft)
+    args += [f"--nofile={limits.max_open_files}:{limits.max_open_files}"]
 
     return args
 

@@ -143,7 +143,19 @@ export default function ContractDetail() {
           )}
           {/* Active: terminate */}
           {contract.status === 'active' && isParty && (
-            <Button danger onClick={handleTerminate}>终止合约</Button>
+            <>
+              <Button
+                type="primary"
+                onClick={() => {
+                  const params = new URLSearchParams({ create: '1', contract_id: contract.id });
+                  if (contract.data_product_id) params.set('product_id', contract.data_product_id);
+                  navigate(`/sandbox-sessions?${params.toString()}`);
+                }}
+              >
+                启动沙箱
+              </Button>
+              <Button danger onClick={handleTerminate}>终止合约</Button>
+            </>
           )}
           <Button onClick={() => navigate('/contracts')}>返回列表</Button>
         </Space>

@@ -333,6 +333,7 @@ class CubeRuntimeAdapter(RuntimeAdapter):
         self._client_factory = client_factory or cube_node_client.get_cube_node_client
         self._node_selector = node_selector or select_cube_node
         self._node_cache: dict[str, dict] = {}
+        self._sandbox_sessions: dict[str, str] = {}
         self._settings = get_settings()
 
     # ── container id helpers ────────────────────────────────────────────────
@@ -760,6 +761,7 @@ class CubeRuntimeAdapter(RuntimeAdapter):
             logger.error("[CubeRuntime] Create failed for session %s: %s", session_id, exc)
             return {"error": str(exc.message), "status": SessionStatus.FAILED.value, "container_id": None}
         sandbox_id = response.sandboxID or str(uuid.uuid4())
+        self._sandbox_sessions[sandbox_id] = str(session_id)
         container_id = f"{_CONTAINER_PREFIX}{node['node_id']}-{sandbox_id}"
         return {
             "container_id": container_id,
@@ -956,7 +958,7 @@ class CubeRuntimeAdapter(RuntimeAdapter):
             return ["python3", "-c", code]
         return ["sh", "-c", code]
 
-    def terminate(self, container_id: str) -> bool:
+    def terminate(self, container_id: str, session_id: str | None = None) -> bool:
         node_id, sandbox_id = self._parse_container_id(container_id)
         try:
             node = self._resolve_node_sync(node_id)
@@ -968,9 +970,10 @@ class CubeRuntimeAdapter(RuntimeAdapter):
         try:
             client.destroy(request)
             self._node_cache.pop(node_id, None)
-            # SS-14 RT-07 (2026-10-14): 沙箱销毁成功后回收会话卷（幂等 best-effort）。
-            if self._settings.CUBE_MASTER_ADDR:
-                self._master_delete_volume(f"cds-data-{sandbox_id}")
+            # Fix volume leak: volumes are named cds-data-{session_id}, not sandbox_id.
+            resolved_sid = session_id or self._sandbox_sessions.pop(sandbox_id, None)
+            if self._settings.CUBE_MASTER_ADDR and resolved_sid:
+                self._master_delete_volume(f"cds-data-{resolved_sid}")
             return True
         except CDSError as exc:
             if exc.code == "SANDBOX_NOT_FOUND":

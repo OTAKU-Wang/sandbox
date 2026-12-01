@@ -67,19 +67,28 @@ async def terminate_session(session: SandboxSession, db: AsyncSession, reason: s
 
     from app.core.metrics import record_session_transition
 
+    # Destroy container BEFORE committing terminal state, offloaded via to_thread
+    # to avoid event-loop deadlock when volume plugin calls back into KMS revoke.
+    if session.container_id:
+        try:
+            runtime = await get_sandbox_manager()
+            terminated_ok = await asyncio.to_thread(runtime.terminate, session.container_id)
+            if not terminated_ok:
+                logger.error(
+                    "[SessionLifecycle] Runtime termination returned False for session %s (%s); keeping session retryable",
+                    session.id, session.container_id,
+                )
+                return False
+        except Exception as e:
+            logger.error("[SessionLifecycle] Container termination failed for %s: %s", session.id, e)
+            return False
+
     session.status = SessionStatus.TERMINATED.value
     session.ended_at = datetime.now(timezone.utc)
     session.error_message = session.error_message or reason
     record_session_transition(current.value, SessionStatus.TERMINATED.value)
 
-    # Destroy container
     if session.container_id:
-        try:
-            runtime = await get_sandbox_manager()
-            runtime.terminate(session.container_id)
-        except Exception as e:
-            logger.warning("[SessionLifecycle] Container termination failed for %s: %s", session.id, e)
-
         # Round 40: snapshot GC — remove the workspace snapshot archives so
         # terminated sessions stop holding disk. Operators who want
         # "restore after terminate" durability can set
@@ -175,6 +184,17 @@ async def pause_session(session: SandboxSession, db: AsyncSession, reason: str) 
         return False
 
     from app.core.metrics import record_session_transition
+
+    if session.container_id:
+        try:
+            runtime = await get_sandbox_manager()
+            paused_ok = await asyncio.to_thread(runtime.pause, session.container_id)
+            if not paused_ok:
+                logger.warning("[SessionLifecycle] Runtime pause failed for session %s", session.id)
+                return False
+        except Exception as e:
+            logger.warning("[SessionLifecycle] Runtime pause error for %s: %s", session.id, e)
+            return False
 
     session.pre_pause_status = session.status
     session.status = SessionStatus.SUSPENDED.value

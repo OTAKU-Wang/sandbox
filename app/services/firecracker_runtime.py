@@ -146,8 +146,15 @@ class FirecrackerRuntime:
         if self._check_firecracker_available() and self._check_kvm_available():
             return "firecracker"
 
-        # 2. Try QEMU TCG (no KVM required, but needs kernel + rootfs)
-        if self._check_qemu_available() and self._kernel_path and self._rootfs_path:
+        # 2. QEMU TCG software emulation burns 100%-200% host CPU even idle.
+        # Require explicit opt-in via CDS_ALLOW_QEMU_TCG=true; non-KVM hosts
+        # should use the gVisor (runsc systrap) path instead.
+        if (
+            os.environ.get("CDS_ALLOW_QEMU_TCG", "false").lower() == "true"
+            and self._check_qemu_available()
+            and self._kernel_path
+            and self._rootfs_path
+        ):
             return "qemu-tcg"
 
         # 3. Fallback to simulation
@@ -972,12 +979,24 @@ class FirecrackerRuntime:
                 resp.read()
                 conn.close()
 
-            # Wait for process to exit
+            # Terminate and reap child process to prevent zombie accumulation
             if vm.pid:
                 try:
                     os.kill(vm.pid, 15)  # SIGTERM
-                    time.sleep(0.5)
-                    os.kill(vm.pid, 9)   # SIGKILL (if still alive)
+                    for _ in range(10):
+                        try:
+                            pid_reaped, _ = os.waitpid(vm.pid, os.WNOHANG)
+                            if pid_reaped == vm.pid:
+                                break
+                        except ChildProcessError:
+                            break
+                        time.sleep(0.1)
+                    else:
+                        os.kill(vm.pid, 9)  # SIGKILL if still alive
+                        try:
+                            os.waitpid(vm.pid, 0)
+                        except ChildProcessError:
+                            pass
                 except ProcessLookupError:
                     pass
 

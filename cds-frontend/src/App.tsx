@@ -53,7 +53,21 @@ const queryClient = new QueryClient({
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN}>
+      <ConfigProvider
+        locale={zhCN}
+        theme={{
+          token: {
+            colorPrimary: '#0071e3',
+            colorBgLayout: '#f5f5f7',
+            colorBgContainer: '#ffffff',
+            colorText: '#1d1d1f',
+            colorTextSecondary: '#6e6e73',
+            colorBorderSecondary: 'rgba(0, 0, 0, 0.06)',
+            borderRadius: 10,
+            fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', sans-serif",
+          },
+        }}
+      >
         <BrowserRouter>
           <Suspense fallback={<PageSpinner />}>
             <Routes>

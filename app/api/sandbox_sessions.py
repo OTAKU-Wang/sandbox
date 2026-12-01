@@ -1012,8 +1012,6 @@ async def terminate_sandbox_session(
         raise SessionStateConflict(result.error)
 
     previous_status = session.status
-    session.status = SessionStatus.TERMINATED.value
-    session.ended_at = datetime.now(timezone.utc)
 
     # Collect sandbox activity audit logs before destroying container
     try:
@@ -1025,11 +1023,19 @@ async def terminate_sandbox_session(
     except Exception as e:
         logger.warning(f"[sandbox-audit] Collection on terminate failed: {e}")
 
-    # Destroy sandbox container — SS-14 RT-07 (2026-10-14): to_thread, 销毁时插件
-    # Detach/Destroy 会回调本 API KMS（DEK revoke）, 占事件循环 = 循环依赖死锁。
+    # Destroy sandbox container BEFORE marking terminal state; fail honestly if
+    # the physical runtime refuses destroy so the session remains retryable.
     if session.container_id:
         runtime = await get_sandbox_manager()
-        await asyncio.to_thread(runtime.terminate, session.container_id)
+        terminated_ok = await asyncio.to_thread(runtime.terminate, session.container_id)
+        if not terminated_ok:
+            raise HTTPException(
+                status_code=503,
+                detail="Runtime failed to destroy sandbox container; session kept active for retry",
+            )
+
+    session.status = SessionStatus.TERMINATED.value
+    session.ended_at = datetime.now(timezone.utc)
 
     # Clean up network policy enforcement
     await network_policy_engine.remove_policy(str(session.id), db=db)
@@ -1059,6 +1065,8 @@ async def terminate_sandbox_session(
             key_meta.status = KeyStatus.DESTROYED.value
             key_meta.destroyed_at = datetime.now(timezone.utc)
             key_meta.destroy_reason = "session_terminated"
+            key_meta.wrapped_payload = None
+            key_meta.sm2_encrypted_payload = None
 
     await db.flush()
     await db.refresh(session)
@@ -2202,6 +2210,12 @@ async def pause_sandbox_session(
     if not result.success:
         raise SessionStateConflict(result.error)
 
+    if session.container_id:
+        runtime = await get_sandbox_manager()
+        paused_ok = await asyncio.to_thread(runtime.pause, session.container_id)
+        if not paused_ok:
+            raise HTTPException(status_code=503, detail="Runtime failed to freeze sandbox memory/processes")
+
     session.pre_pause_status = session.status
     session.status = SessionStatus.SUSPENDED.value
     from app.core.metrics import record_session_transition
@@ -2239,6 +2253,12 @@ async def resume_sandbox_session(
     result = session_state_machine.validate_transition(current, target)
     if not result.success:
         raise SessionStateConflict(result.error)
+
+    if session.container_id:
+        runtime = await get_sandbox_manager()
+        resumed_ok = await asyncio.to_thread(runtime.resume, session.container_id)
+        if not resumed_ok:
+            raise HTTPException(status_code=503, detail="Runtime failed to thaw sandbox memory/processes")
 
     session.status = target.value
     session.pre_pause_status = None

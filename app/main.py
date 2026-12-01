@@ -193,6 +193,11 @@ async def lifespan(app: FastAPI):
         pass
     from app.services.opa_client import opa_client
     await opa_client.close()
+    try:
+        from app.core.database import sync_db_bridge
+        sync_db_bridge.close()
+    except Exception:
+        pass
     await close_redis()
     await engine.dispose()
 

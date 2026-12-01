@@ -14,7 +14,8 @@ class SandboxLevel(str, Enum):
     L0 = "L0"  # Process isolation (cgroup + output limits)
     L1 = "L1"  # TEE (SGX/Occlum)
     L2 = "L2"  # Firecracker + gVisor
-    L2C = "l2c"  # L2' (Cube) node data plane (SS-10)
+    L2C = "l2c"
+    GVISOR = "gvisor"  # L2' (Cube) node data plane (SS-10)
     L3 = "L3"  # bwrap namespace isolation
     K8S = "k8s"  # Kubernetes/K3s pod isolation
 

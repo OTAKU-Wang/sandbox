@@ -53,6 +53,14 @@ class RuntimeAdapter(ABC):
     def get_status(self, container_id: str) -> str:
         ...
 
+    def pause(self, container_id: str) -> bool:
+        """Freeze sandbox processes/memory (real runtime pause)."""
+        return True
+
+    def resume(self, container_id: str) -> bool:
+        """Thaw frozen sandbox processes/memory (real runtime resume)."""
+        return True
+
 
 def _build_l0_bwrap_args(
     workspace: Path,
@@ -552,19 +560,42 @@ class ProcessAdapter(RuntimeAdapter):
         except Exception as e:
             logger.warning(f"cgroup removal failed: {e}")
 
-    def _build_cgroup_exec(self, cgroup_path: Path, cmd: list[str]) -> list[str]:
-        """Wrap command to run inside a cgroup."""
-        # Use systemd-run if available, otherwise direct execution
+    def pause(self, container_id: str) -> bool:
+        session_id = container_id.removeprefix("l0-")
+        freeze_file = self._cgroup_root / session_id / "cgroup.freeze"
+        if freeze_file.exists():
+            try:
+                freeze_file.write_text("1")
+                return True
+            except OSError as exc:
+                logger.warning("cgroup.freeze=1 failed for %s: %s", container_id, exc)
+                return False
+        return True
+
+    def resume(self, container_id: str) -> bool:
+        session_id = container_id.removeprefix("l0-")
+        freeze_file = self._cgroup_root / session_id / "cgroup.freeze"
+        if freeze_file.exists():
+            try:
+                freeze_file.write_text("0")
+                return True
+            except OSError as exc:
+                logger.warning("cgroup.freeze=0 failed for %s: %s", container_id, exc)
+                return False
+        return True
+
+    def _build_cgroup_exec(self, cgroup_path: Path, cmd: list[str], memory_mb: int = 256, cpu_percent: int = 100) -> list[str]:
+        """Wrap command to run inside a cgroup with valid numeric limits."""
         if shutil.which("systemd-run"):
             return [
                 "systemd-run", "--scope", "--quiet",
                 f"--slice={cgroup_path.name}.slice",
-                "-p", f"MemoryMax={cgroup_path}",
+                "-p", f"MemoryMax={memory_mb}M",
+                "-p", f"CPUQuota={cpu_percent}%",
+                "-p", "TasksMax=64",
             ] + cmd
-        # Fallback: use cgexec if available
         if shutil.which("cgexec"):
             return ["cgexec", "-g", f"cpu,memory,pids:{cgroup_path}"] + cmd
-        # Last resort: direct execution (cgroup limits still apply if set)
         return cmd
 
 
@@ -1828,6 +1859,11 @@ class SandboxRuntime:
         # L2' (Cube) data-plane adapter — registered only behind the gate
         # (SS-10 CB-01). When CDS_CUBE_DATAPLANE_ENABLED=false the "l2c" key is
         # absent and get_adapter("l2c") raises a clean 400 RUNTIME_UNAVAILABLE.
+        # Path B (No KVM): gVisor runsc systrap + cgroup v2 freeze
+        from app.services.gvisor_runtime import GVisorAdapter
+        self._adapters[SandboxLevel.GVISOR.value] = GVisorAdapter()
+
+        # Path A (KVM / TEE): Cube MicroVM data plane
         if _settings.CUBE_DATAPLANE_ENABLED:
             from app.services.cube_runtime_adapter import CubeRuntimeAdapter
 
@@ -1962,6 +1998,11 @@ class SandboxRuntime:
                 self._adapters[SandboxLevel.L3.value], container_id, code, language,
                 session_key=session_key, env_vars=env_vars, timeout=timeout,
             )
+        if container_id.startswith("gvisor-"):
+            return await self._execute_adapter(
+                self._adapters[SandboxLevel.GVISOR.value], container_id, code, language,
+                session_key=session_key, env_vars=env_vars, timeout=timeout,
+            )
         if container_id.startswith("k8s-"):
             return await self._execute_adapter(
                 self._adapters["k8s"], container_id, code, language,
@@ -2030,7 +2071,38 @@ class SandboxRuntime:
             "error": f"streaming exec not supported for container {container_id[:5]}…",
         }
 
+    def _adapter_for_container(self, container_id: str) -> RuntimeAdapter | None:
+        if container_id.startswith("l0-"):
+            return self._adapters.get(SandboxLevel.L0.value)
+        if container_id.startswith("tee-"):
+            return self._adapters.get(SandboxLevel.L1.value)
+        if container_id.startswith("fc-"):
+            return self._adapters.get(SandboxLevel.L2.value)
+        if container_id.startswith("bwrap-"):
+            return self._adapters.get(SandboxLevel.L3.value)
+        if container_id.startswith("gvisor-"):
+            return self._adapters.get(SandboxLevel.GVISOR.value)
+        if container_id.startswith("k8s-"):
+            return self._adapters.get("k8s")
+        if container_id.startswith("l2c-"):
+            return self._adapters.get(SandboxLevel.L2C.value)
+        return None
+
+    def pause(self, container_id: str) -> bool:
+        adapter = self._adapter_for_container(container_id)
+        if adapter is None:
+            return False
+        return adapter.pause(container_id)
+
+    def resume(self, container_id: str) -> bool:
+        adapter = self._adapter_for_container(container_id)
+        if adapter is None:
+            return False
+        return adapter.resume(container_id)
+
     def terminate(self, container_id: str) -> bool:
+        if container_id.startswith("gvisor-"):
+            return self._adapters[SandboxLevel.GVISOR.value].terminate(container_id)
         if container_id.startswith("l0-"):
             return self._adapters[SandboxLevel.L0.value].terminate(container_id)
         if container_id.startswith("tee-"):
